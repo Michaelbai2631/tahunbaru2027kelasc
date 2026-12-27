@@ -57,6 +57,14 @@
       box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
     }
 
+    body.low-perf .glass,
+    body.low-perf .glass-strong {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      background: rgba(8, 15, 38, 0.90) !important;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45) !important;
+    }
+
     .gold-text {
       background: linear-gradient(135deg, #fef08a 0%, #fbbf24 45%, #f59e0b 80%, #fde68a 100%);
       -webkit-background-clip: text;
@@ -204,6 +212,10 @@
         <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
         <span id="wita-live-text">WITA</span>
       </div>
+      <button id="btn-quality" title="Ganti Kualitas Grafis (Ringan untuk HP RAM kecil)" class="btn-pill glass rounded-2xl px-2.5 py-2 text-[11px] font-semibold text-emerald-200 flex items-center gap-1 cursor-pointer">
+        <i data-lucide="zap" class="w-3.5 h-3.5"></i>
+        <span id="quality-text">HD</span>
+      </button>
       <button id="info-btn" title="Informasi" class="btn-pill glass rounded-2xl p-2 text-slate-200 cursor-pointer">
         <i data-lucide="info" class="w-4 h-4 text-sky-300"></i>
       </button>
@@ -749,11 +761,20 @@
     scene.fog = new THREE.FogExp2(0x081330, 0.0085);
 
     const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.1, 450);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const isMobileDevice = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const devMem = navigator.deviceMemory || (isMobileDevice ? 3 : 8);
+    const cpuCores = navigator.hardwareConcurrency || (isMobileDevice ? 4 : 8);
+    let lowQualityMode = isMobileDevice && (devMem <= 4 || cpuCores <= 4);
+    if (lowQualityMode) document.body.classList.add('low-perf');
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !lowQualityMode,
+      powerPreference: lowQualityMode ? 'low-power' : 'high-performance'
+    });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setPixelRatio(lowQualityMode ? 0.9 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !lowQualityMode;
+    renderer.shadowMap.type = lowQualityMode ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
     container.appendChild(renderer.domElement);
@@ -815,7 +836,7 @@
       window._skyDome = skyDome;
 
       // Stars (1400 twinkling points)
-      const starCount = 1400;
+      const starCount = lowQualityMode ? 450 : 1400;
       const starPos = new Float32Array(starCount * 3);
       const starColors = new Float32Array(starCount * 3);
       for (let i = 0; i < starCount; i++) {
@@ -3564,7 +3585,14 @@
     function explodeFirework(pos, colorHex, big = false) {
       const shapes = ['sphere', 'ring', 'willow', 'double'];
       const shape = shapes[Math.floor(Math.random() * shapes.length)];
-      const count = big ? 160 : 95;
+      const count = lowQualityMode ? (big ? 68 : 40) : (big ? 160 : 95);
+      const maxBursts = lowQualityMode ? 4 : 14;
+      while (bursts.length >= maxBursts) {
+        const oldB = bursts.shift();
+        scene.remove(oldB.points);
+        oldB.points.geometry.dispose();
+        oldB.points.material.dispose();
+      }
       const positions = new Float32Array(count * 3);
       const colors = new Float32Array(count * 3);
       const velocities = [];
@@ -3683,6 +3711,7 @@
     // =========================================================================
     const confettiParticles = [];
     function triggerConfetti(amount = 110) {
+      if (lowQualityMode) amount = Math.min(amount, 48);
       const geo = new THREE.PlaneGeometry(0.18, 0.12);
       const colors = [0xfbbf24, 0xfb7185, 0x38bdf8, 0x34d399, 0xa78bfa, 0xffffff];
       for (let i = 0; i < amount; i++) {
@@ -4362,10 +4391,50 @@
       updateWitaLiveBadge();
     }, 30000);
 
+    // Optimize static PointLights on low-end mobile (cuts shader cost dramatically!)
+    const extraPointLights = [];
+    scene.traverse((obj) => {
+      if (obj.isPointLight && obj !== fwFlash && obj !== teaserLight && obj !== facadeLight) {
+        extraPointLights.push({ light: obj, baseIntensity: obj.intensity });
+      }
+    });
+
+    function applyQualityMode(isLow) {
+      lowQualityMode = isLow;
+      document.body.classList.toggle('low-perf', isLow);
+      renderer.setPixelRatio(isLow ? 0.9 : Math.min(window.devicePixelRatio, 2));
+      renderer.shadowMap.enabled = !isLow;
+      renderer.shadowMap.needsUpdate = true;
+      extraPointLights.forEach((item) => {
+        item.light.visible = !isLow;
+        item.light.intensity = isLow ? 0 : item.baseIntensity;
+      });
+      const qt = document.getElementById('quality-text');
+      const qb = document.getElementById('btn-quality');
+      if (qt) qt.textContent = isLow ? 'Ringan' : 'HD';
+      if (qb) {
+        qb.classList.toggle('text-emerald-200', isLow);
+        qb.classList.toggle('text-amber-200', !isLow);
+      }
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    // Apply detected mode right away
+    applyQualityMode(lowQualityMode);
+
+    const qualityBtn = document.getElementById('btn-quality');
+    if (qualityBtn) {
+      qualityBtn.addEventListener('click', () => {
+        applyQualityMode(!lowQualityMode);
+        showToast(lowQualityMode ? '⚡ Mode Ringan aktif (hemat RAM & lebih mulus)' : '✨ Mode HD aktif (kualitas maksimal)');
+      });
+    }
+
     // Resize handler
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(lowQualityMode ? 0.9 : Math.min(window.devicePixelRatio, 2));
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
 
@@ -4637,7 +4706,7 @@
       // Auto fireworks
       if (autoFireworks) {
         autoTimer += dt;
-        const interval = started ? 1.85 : 2.3;
+        const interval = lowQualityMode ? (started ? 3.2 : 3.8) : (started ? 1.85 : 2.3);
         if (autoTimer >= interval) {
           autoTimer = 0;
           launchFirework(undefined, undefined, undefined, Math.random() > 0.72);
@@ -4671,6 +4740,7 @@
         if (r.mesh.position.y >= r.destY || r.vy <= 0.5) {
           explodeFirework(r.mesh.position.clone(), r.color, r.big);
           scene.remove(r.mesh);
+          if (r.mesh.material) r.mesh.material.dispose();
           rockets.splice(i, 1);
         }
       }
